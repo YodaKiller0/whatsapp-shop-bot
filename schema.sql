@@ -129,6 +129,12 @@ create table if not exists settings (
   value jsonb not null
 );
 
+-- After the owner replies, the bot waits this many minutes. If the customer writes and the owner
+-- doesn't answer in that time, the bot takes over again.
+alter table shops add column if not exists pause_minutes integer not null default 10;
+-- true = the owner pressed "Take over", so the bot stays quiet until they give the chat back
+alter table chats add column if not exists held boolean not null default false;
+
 -- Supabase puts every table on a public web API. "Row level security" with no rules
 -- closes that door completely; our server still gets in because it owns the tables.
 alter table shops          enable row level security;

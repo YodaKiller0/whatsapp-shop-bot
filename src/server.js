@@ -8,7 +8,7 @@ import { login } from './routes/login.js';
 import { shopApi } from './routes/shop.js';
 import { adminApi } from './routes/admin.js';
 import { demo } from './routes/demo.js';
-import { answerWaitingChats, forgetOldChats } from './bot.js';
+import { answerWaitingChats, answerAfterPause, forgetOldChats } from './bot.js';
 import { addDemoShops } from './demo-shops.js';
 import { privacyPage } from './privacy.js';
 
@@ -80,6 +80,7 @@ export async function start() {
   });
 
   await answerWaitingChats();
+  setInterval(() => answerAfterPause().catch((e) => console.error('Could not check waiting chats:', e.message)), 15_000).unref();
   const tidy = () => forgetOldChats().catch((e) => console.error('Clean-up failed:', e.message));
   tidy();
   setInterval(tidy, 24 * 3600_000).unref();

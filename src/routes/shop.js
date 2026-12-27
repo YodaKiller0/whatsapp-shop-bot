@@ -4,7 +4,7 @@ import { q, q1 } from '../db.js';
 import { config } from '../config.js';
 import { randomKey, hashPassword, checkPassword } from '../security.js';
 import { fail, shopOnly } from './login.js';
-import { say, forgetChat } from '../bot.js';
+import { say, forgetChat, ownerReplied } from '../bot.js';
 import { monthReport, validMonth } from '../usage.js';
 import { readProductList } from '../product-list.js';
 
@@ -22,7 +22,7 @@ shopApi.get('/', async (req, res) => {
             (select count(*) from orders where shop_id = $1 and status = 'new')::int as new_orders`, [s.id]);
   res.json({
     id: s.id, name: s.name, slug: s.slug, bot_on: s.bot_on, active: s.active, connected: Boolean(s.wa_token_enc && s.phone_number_id),
-    display_phone: s.display_phone, demo: `/demo/${s.slug}?k=${s.demo_key}`, is_admin: req.isAdmin, brand: config.brand,
+    display_phone: s.display_phone, demo: `/demo/${s.slug}?k=${s.demo_key}`, is_admin: req.isAdmin, pause_minutes: s.pause_minutes, brand: config.brand,
     info: Object.fromEntries(Object.keys(INFO).map((k) => [k, s[k]])), ...counts,
   });
 });
@@ -30,6 +30,11 @@ shopApi.get('/', async (req, res) => {
 shopApi.post('/info', async (req, res) => {
   for (const [key, max] of Object.entries(INFO)) { // keys come from our own list, never from the request
     if (req.body[key] !== undefined) await q(`update shops set ${key} = $2 where id = $1`, [req.shop.id, text(req.body[key], max)]);
+  }
+  if (req.body.pause_minutes !== undefined) {
+    const n = Number(req.body.pause_minutes);
+    if (!Number.isInteger(n) || n < 0 || n > 720) throw fail(400, 'Choose between 0 and 720 minutes.');
+    await q(`update shops set pause_minutes = $2 where id = $1`, [req.shop.id, n]);
   }
   res.json({ ok: true });
 });
@@ -66,7 +71,7 @@ shopApi.get('/chats/:id', async (req, res) => {
   const last = await q1(`select created_at from messages where chat_id = $1 and sender = 'customer' order by id desc limit 1`, [chat.id]);
   res.json({
     id: chat.id, channel: chat.channel, customer_name: chat.customer_name, phone: chat.phone, needs_attention: chat.needs_attention,
-    attention_reason: chat.attention_reason, paused: chat.mode === 'human' && new Date(chat.human_until) > new Date(), human_until: chat.human_until,
+    attention_reason: chat.attention_reason, paused: chat.mode === 'human' && new Date(chat.human_until) > new Date(), human_until: chat.human_until, held: chat.held,
     can_reply: chat.channel === 'demo' || Boolean(last && Date.now() - new Date(last.created_at) < 24 * 3600_000), messages: messages.reverse(),
   });
 });
@@ -81,12 +86,12 @@ shopApi.post('/chats/:id/reply', async (req, res) => {
   }
   try { await say(req.shop, chat, 'owner', body); } catch (e) { throw fail(400, e.message); }
   // You stepped in, so the bot stays quiet in this chat for a while.
-  await q(`update chats set mode = 'human', human_until = now() + make_interval(hours => $2::int), needs_attention = false, attention_reason = null where id = $1`, [chat.id, config.handoverHours]);
+  await ownerReplied(req.shop, chat.id);
   res.json({ ok: true });
 });
 shopApi.post('/chats/:id/bot', async (req, res) => { // give the chat back to the bot, or take it
   const chat = await getChat(req);
-  await q(`update chats set mode = $2, human_until = case when $2 = 'human' then now() + make_interval(hours => $3::int) end,
+  await q(`update chats set mode = $2, held = ($2 = 'human'), human_until = case when $2 = 'human' then now() + make_interval(hours => $3::int) end,
              needs_attention = false, attention_reason = null where id = $1`, [chat.id, req.body.on === true ? 'bot' : 'human', config.handoverHours]);
   res.json({ ok: true });
 });

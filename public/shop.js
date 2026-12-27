@@ -148,7 +148,7 @@ async function loadChat() {
   }));
   const box = h('textarea', { rows: 1, placeholder: 'Message', 'aria-label': 'Message', onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); box.form.requestSubmit(); } } });
   box.value = draft;
-  const status = c.channel === 'demo' ? 'Demo chat' : c.paused ? `Bot is quiet until ${when(c.human_until)}` : botOn() ? 'Bot is answering' : 'Bot is off';
+  const status = c.channel === 'demo' ? 'Demo chat' : c.held ? 'You took over. Bot is quiet.' : c.paused ? `Bot is back at ${when(c.human_until)}` : botOn() ? 'Bot is answering' : 'Bot is off';
   chatBox.replaceChildren(
     h('header', { class: 'chathead' },
       round('Back', 'arrow-left', closeChat, 'back'), avatar(who(c), 's'),
@@ -276,7 +276,9 @@ async function infoScreen() {
         area('about', 'store', 'About the shop'), h('div', { class: 'fields' }, area('hours', 'clock', 'Opening hours', 'Also holidays and Poya days'), area('location', 'map-pin', 'Location and parking')),
         h('div', { class: 'fields' }, area('delivery', 'truck', 'Delivery', 'Areas, prices, how many days'), area('payment', 'wallet', 'Payment', 'Never write passwords or PINs here')),
         area('faq', 'circle-help', 'Questions customers always ask', 'One per line, with your answer. Warranty? 6 months for chargers.'),
-        field('How should the bot talk?', h('input', { name: 'tone', maxlength: 300, value: i.tone }), null, 'message-circle')),
+        field('How should the bot talk?', h('input', { name: 'tone', maxlength: 300, value: i.tone }), null, 'message-circle'),
+        field('After you reply in a chat, the bot waits', h('select', { name: 'pause_minutes' }, [...new Set([0, 2, 5, 10, 30, 60, 720, me.pause_minutes])].sort((a, b) => a - b).map((n) =>
+          h('option', { value: String(n), selected: n === me.pause_minutes }, n === 0 ? 'Not at all, it answers the next message' : n === 720 ? '12 hours' : n === 60 ? '1 hour' : `${n} minutes`))), 'If a customer writes and you don\'t answer in this time, the bot does.', 'clock')),
       bar),
     h('section', { class: 'card stack' }, h('h2', {}, 'This device'),
       h('div', { class: 'row wrap' }, h('span', { class: 'grow' }, 'Colours'), themePicker()),

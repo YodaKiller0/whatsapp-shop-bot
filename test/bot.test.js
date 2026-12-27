@@ -134,6 +134,60 @@ test('when the owner answers from their own phone, the bot stops talking', async
   assert.equal(aiCalls.length, 0);
 });
 
+test('after the owner replies the bot waits a few minutes, then helps the waiting customer', async () => {
+  const { answerAfterPause } = await import('../src/bot.js');
+  const reply = (id, t) => call(`/api/shop/chats/${id}/reply`, { method: 'POST', cookie: A.cookie, body: { text: t } });
+  const chatOf = (phone) => db.q1(`select *, extract(epoch from human_until - now()) / 60 as mins from chats where phone = $1`, [phone]);
+  await customer(A.numberId, '94770000021', 'hi');
+  await until(() => sent.length);
+  const { id } = await chatOf('94770000021');
+  await reply(id, 'I am the owner');
+  assert.equal(Math.round((await chatOf('94770000021')).mins), 10);
+  aiCalls.length = 0;
+  await customer(A.numberId, '94770000021', 'is it open?');
+  await answerAfterPause(); await wait(200);
+  assert.equal(aiCalls.length, 0); // still the owner's turn
+  assert.equal((await chatOf('94770000021')).needs_attention, true);
+  await db.q(`update chats set human_until = now() - interval '1 second' where id = $1`, [id]);
+  ai.answer = () => text('Yes, open until 7');
+  await answerAfterPause();
+  await until(() => texts().includes('Yes, open until 7'));
+  assert.match(JSON.stringify(aiCalls[0].messages), /Written by a person at the shop\] I am the owner/);
+  const back = await chatOf('94770000021');
+  assert.equal(back.mode, 'bot'); assert.equal(back.needs_attention, false);
+  aiCalls.length = 0; await answerAfterPause(); await wait(200);
+  assert.equal(aiCalls.length, 0); // answers once, not again and again
+
+  // 0 minutes: the bot answers the very next message
+  await call('/api/shop/info', { method: 'POST', cookie: A.cookie, body: { pause_minutes: '0' } });
+  await reply(id, 'me again');
+  await customer(A.numberId, '94770000021', 'thanks');
+  await until(() => aiCalls.length === 1);
+  await call('/api/shop/info', { method: 'POST', cookie: A.cookie, body: { pause_minutes: '10' } });
+
+  // "Take over" is different: replies don't shorten it, only "Give to bot" ends it
+  await call(`/api/shop/chats/${id}/bot`, { method: 'POST', cookie: A.cookie, body: { on: false } });
+  await reply(id, 'let me check');
+  assert.equal(Math.round((await chatOf('94770000021')).mins), 720);
+  await call(`/api/shop/chats/${id}/bot`, { method: 'POST', cookie: A.cookie, body: { on: true } });
+  assert.equal((await chatOf('94770000021')).held, false);
+  assert.equal((await call('/api/shop/info', { method: 'POST', cookie: A.cookie, body: { pause_minutes: '-5' } })).status, 400);
+});
+
+test('if the owner answers while the AI is still thinking, the bot says nothing', async () => {
+  await customer(A.numberId, '94770000022', 'hi');
+  await until(() => sent.length);
+  const { id } = await db.q1(`select id from chats where phone = '94770000022'`);
+  let answerNow; const slow = new Promise((ok) => { answerNow = ok; });
+  aiCalls.length = 0;
+  ai.answer = async () => { await slow; return text('too late'); };
+  await customer(A.numberId, '94770000022', 'price?');
+  await until(() => aiCalls.length);
+  await call(`/api/shop/chats/${id}/reply`, { method: 'POST', cookie: A.cookie, body: { text: 'Rs 500' } });
+  answerNow(); await wait(250);
+  assert.ok(texts().includes('Rs 500') && !texts().includes('too late'));
+});
+
 test('if the AI breaks, the customer still gets an answer and the owner is told', async () => {
   ai.answer = () => ({ error: 'out of credit' });
   await customer(A.numberId, '94770000009', 'hi');

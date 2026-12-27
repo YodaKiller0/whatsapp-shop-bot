@@ -41,7 +41,7 @@ export const config = {
   batchWaitMs: Number(env.BATCH_WAIT_MS || 3500),
   historyMessages: 20,          // how much of the chat the AI sees. More = smarter but more tokens.
   catalogLimit: 150,            // above this many products the bot searches instead of reading the whole list
-  handoverHours: 12,            // after a human takes over, the bot comes back after this long
+  handoverHours: 12,            // how long the bot stays quiet after "Take over", or when a customer needs a person
   maxRepliesPerChatPerDay: 40,  // stops a prankster (or another bot) from burning your money
   retentionDays: Number(env.RETENTION_DAYS || 180),
 };

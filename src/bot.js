@@ -10,6 +10,7 @@ const busy = new Set();   // chat ids we're answering right now
 const again = new Set();  // a new message came while we were busy
 
 const FALLBACK = 'Thank you for your message. Someone from the shop will reply to you here soon.';
+const WAITING = 'New message is waiting';
 const VOICE_NOTE = "Sorry, I can't listen to voice messages. Please type your question, or wait and someone from the shop will reply here.";
 
 // ---------------------------------------------------------------- incoming
@@ -32,7 +33,7 @@ export async function onCustomerMessage(shop, m) {
   // After a long outage Meta delivers old messages. Answering those hours late looks silly, so flag them instead.
   const isOld = m.sentAt && Date.now() - m.sentAt > 6 * 3600_000;
   if (!botMayAnswer(shop, chat) || isOld) {
-    await q(`update chats set needs_attention = true, attention_reason = coalesce(attention_reason, 'New message is waiting') where id = $1`, [chat.id]);
+    await q(`update chats set needs_attention = true, attention_reason = coalesce(attention_reason, $2) where id = $1`, [chat.id, WAITING]);
     return chat;
   }
   if (m.waId && shop.wa_token_enc) wa.showTyping(shop, m.waId);
@@ -47,7 +48,28 @@ export async function onOwnerPhoneMessage(shop, m) {
     `insert into messages (shop_id, chat_id, sender, body, wa_id) values ($1,$2,'owner_phone',$3,$4) on conflict (wa_id) do nothing`,
     [shop.id, chat.id, m.text || '[Sent from the phone]', m.waId],
   );
-  await handToHuman(chat.id, null);
+  await ownerReplied(shop, chat.id);
+}
+
+/** The owner just wrote in this chat (dashboard or phone). The bot waits a few minutes, so they don't talk at
+ *  the same time. If the owner pressed "Take over", it stays quiet until they give the chat back. */
+export async function ownerReplied(shop, chatId) {
+  await q(
+    `update chats set mode = 'human', needs_attention = false, attention_reason = null,
+       human_until = now() + make_interval(mins => case when held then $3::int else $2::int end) where id = $1`,
+    [chatId, shop.pause_minutes, config.handoverHours * 60],
+  );
+}
+
+/** Runs every few seconds: the wait is over and the customer is still waiting, so the bot answers. */
+export async function answerAfterPause() {
+  const rows = await q(
+    `select c.id from chats c join shops s on s.id = c.shop_id
+     where c.mode = 'human' and c.human_until < now() and not c.hidden and s.bot_on and s.active
+       and c.last_message_at > now() - interval '3 hours'
+       and (select sender from messages where chat_id = c.id and sender <> 'alert' order by id desc limit 1) = 'customer'`,
+  );
+  rows.filter((r) => !timers.has(r.id) && !busy.has(r.id)).forEach((r) => answerSoon(r.id));
 }
 
 export async function onStatus(m, secondTry = false) {
@@ -105,7 +127,13 @@ async function answer(chatId) {
     const chat = await q1(`select * from chats where id = $1`, [chatId]);
     const shop = await q1(`select * from shops where id = $1`, [chat.shop_id]);
     if (!botMayAnswer(shop, chat)) return;
-    if (chat.mode === 'human') await q(`update chats set mode = 'bot', human_until = null where id = $1`, [chatId]);
+    if (chat.mode === 'human') {
+      await q(
+        `update chats set mode = 'bot', human_until = null, held = false,
+           needs_attention = needs_attention and attention_reason <> $2, attention_reason = nullif(attention_reason, $2) where id = $1`,
+        [chatId, WAITING],
+      );
+    }
 
     if (chat.channel === 'whatsapp' && shop.over_limit === 'stop' && (await messagesSent(shop.id)) >= shop.message_limit) {
       const told = await q1(`select 1 as yes from messages where shop_id = $1 and sender = 'alert' and body like '%Monthly message limit%' and created_at > now() - interval '20 days' limit 1`, [shop.id]);
@@ -118,7 +146,7 @@ async function answer(chatId) {
       return;
     }
 
-    const messages = (await q(`select * from messages where chat_id = $1 order by id desc limit $2`, [chatId, config.historyMessages])).reverse();
+    const messages = (await q(`select * from messages where chat_id = $1 order by id desc limit $2`, [chatId, config.historyMessages])).reverse().filter((m) => m.sender !== 'alert');
     if (messages.at(-1)?.sender !== 'customer') return;
 
     // Voice notes and files: the AI can't use them.
@@ -155,7 +183,9 @@ async function answer(chatId) {
       await handToHuman(chatId, 'The bot could not answer this one.');
       reply = FALLBACK;
     }
-    if (reply) await say(shop, chat, 'bot', reply);
+    // Did the owner answer while the AI was thinking? Then the bot keeps quiet.
+    const ownerWasFaster = await q1(`select 1 as yes from messages where chat_id = $1 and id > $2 and sender in ('owner','owner_phone') limit 1`, [chatId, messages.at(-1).id]);
+    if (reply && !ownerWasFaster) await say(shop, chat, 'bot', reply);
   } finally {
     busy.delete(chatId);
     if (again.delete(chatId)) answerSoon(chatId);
@@ -233,10 +263,10 @@ export async function saveOrder(shop, chat, input, products) {
   return `Saved as order ${order.id}. ${total == null ? 'One price must be confirmed by the shop, so give no total.' : `Total for the items: Rs ${total.toLocaleString('en-LK')} (delivery not included).`} The shop will confirm it.`;
 }
 
-/** Pause the bot in one chat and call the owner. reason = null means the owner is already there. */
+/** Pause the bot in one chat and call the owner. */
 export async function handToHuman(chatId, reason, keepBotOn = false, quiet = false) {
   await q(
-    `update chats set mode = case when $4 then mode else 'human' end,
+    `update chats set mode = case when $4 then mode else 'human' end, held = false,
        human_until = case when $4 then human_until else now() + make_interval(hours => $3::int) end,
        needs_attention = ($2::text is not null), attention_reason = $2 where id = $1`,
     [chatId, reason, config.handoverHours, keepBotOn],

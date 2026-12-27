@@ -118,6 +118,8 @@ In `/admin`, click the shop → **Open dashboard**.
 - **Products**: paste the list from Excel, then add photos to the 20 best sellers.
 - Then ask it 20 real questions, in Singlish too. Also try: a product they don't have, a discount, a complaint, "are you a robot?".
 
+When the owner replies in a chat, the bot waits 10 minutes so they don't both talk at once. If the customer writes and the owner doesn't answer in that time, the bot takes over again. Change the time under **Shop**. **Take over** keeps the bot out of a chat until the owner presses **Give to bot**.
+
 Show the owner three things: the **Bot is on** switch, the red chats (someone needs you), and new orders (please confirm).
 
 ## Step 6: WhatsApp alerts for the owner (optional, but owners love it)
