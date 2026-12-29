@@ -1,14 +1,23 @@
-// Pretend versions of WhatsApp and the AI, so the tests cost nothing and need no keys.
+// Pretend versions of WhatsApp, the AI and the voice service, so the tests cost nothing and need no keys.
 import http from 'node:http';
 import crypto from 'node:crypto';
 
 export const sent = [];     // what the bot sent to "WhatsApp"
 export const aiCalls = [];  // what the bot asked the "AI"
 export const ai = { answer: null };
+export const voice = { text: '', calls: 0 }; // what the "voice service" hears
 export const setup = { calls: [], status: 'PENDING' }; // for connecting a new number
 let n = 0;
 
 const fake = http.createServer(async (req, res) => {
+  if (req.url === '/file/voice') { res.setHeader('Content-Type', 'audio/ogg'); return res.end('pretend recording'); }
+  if (req.url.startsWith('/voice/')) {
+    let form = ''; for await (const c of req) form += c;
+    voice.calls++; voice.form = form; voice.key = req.headers['xi-api-key'];
+    res.setHeader('Content-Type', 'application/json');
+    if (voice.fail) { res.statusCode = 401; return res.end('{"detail":{"status":"invalid_api_key","message":"Invalid API key"}}'); }
+    return res.end(JSON.stringify({ language_code: 'sin', text: voice.text, words: [{ text: 'x', start: 0, end: 18, type: 'word' }] }));
+  }
   let body = '';
   for await (const c of req) body += c;
   const json = body ? JSON.parse(body) : null;
@@ -21,6 +30,7 @@ const fake = http.createServer(async (req, res) => {
   }
   if (req.url.startsWith('/graph/')) {
     const [path] = req.url.replace('/graph/', '').split('?');
+    if (path.startsWith('voice-')) return res.end(JSON.stringify({ url: `http://localhost:${fake.address().port}/file/voice`, mime_type: 'audio/ogg; codecs=opus', file_size: path === 'voice-long' ? 9e6 : 17 }));
     if (req.method === 'GET') return res.end(JSON.stringify({ display_phone_number: '+94 11 111 1111', verified_name: 'Test Shop', status: setup.status }));
     if (path.endsWith('/register') || path.endsWith('/subscribed_apps')) { setup.calls.push([path, json]); return res.end('{"success":true}'); }
     if (json?.status === 'read') return res.end('{"success":true}');
@@ -35,13 +45,14 @@ await new Promise((ok) => fake.listen(0, ok));
 const base = `http://localhost:${fake.address().port}`;
 
 Object.assign(process.env, {
-  NODE_ENV: 'test', PGLITE_MEMORY: '1', PORT: '0', BATCH_WAIT_MS: '60', ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `${base}/ai`, GRAPH_URL: `${base}/graph`,
+  NODE_ENV: 'test', PGLITE_MEMORY: '1', PORT: '0', BATCH_WAIT_MS: '60', ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `${base}/ai`, GRAPH_URL: `${base}/graph`, VOICE_URL: `${base}/voice`, ELEVENLABS_API_KEY: '',
   APP_SECRET: 'x'.repeat(40), ADMIN_PASSWORD: 'admin-password-1', VERIFY_TOKEN: 'verify-me', PUBLIC_URL: 'https://bot.example', OWNER_ALERT_TEMPLATE: 'owner_alert', DATABASE_URL: process.env.TEST_DATABASE_URL || '',
 });
 
 const { start } = await import('../src/server.js');
 export const server = await start();
 export const db = await import('../src/db.js');
+export const { config } = await import('../src/config.js');
 export const home = `http://localhost:${server.address().port}`;
 
 export const text = (t) => ({ content: [{ type: 'text', text: t }] });

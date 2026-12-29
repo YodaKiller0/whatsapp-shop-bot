@@ -76,6 +76,16 @@ shopApi.get('/chats/:id', async (req, res) => {
   });
 });
 
+// "What the AI did": only for you. It shows how the bot works inside, which a shop owner doesn't need.
+shopApi.get('/chats/:id/traces', async (req, res) => {
+  if (!req.isAdmin) throw fail(404, 'Not found.');
+  const chat = await getChat(req);
+  res.json(await q(
+    `select t.id, t.outcome, t.model, t.steps, t.tokens_in, t.tokens_out, t.cost_usd, t.ms, t.created_at, ask.body as question, ask.kind as question_kind, ans.body as reply
+     from traces t left join messages ask on ask.id = t.question_id left join messages ans on ans.id = t.reply_id
+     where t.chat_id = $1 and t.shop_id = $2 order by t.id desc limit 30`, [chat.id, req.shop.id]));
+});
+
 shopApi.post('/chats/:id/reply', async (req, res) => {
   const chat = await getChat(req);
   const body = text(req.body.text, 4000);

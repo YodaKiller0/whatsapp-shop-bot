@@ -2,7 +2,9 @@
 import { q, q1 } from './db.js';
 import { config } from './config.js';
 import { think } from './ai.js';
-import { messagesSent } from './usage.js';
+import { messagesSent, recordVoice } from './usage.js';
+import { startTrace, saveTrace, earlierTotals } from './trace.js';
+import { canHear, writeDown } from './voice.js';
 import * as wa from './whatsapp.js';
 
 const timers = new Map(); // chat id -> timer (waiting for more messages)
@@ -149,50 +151,99 @@ async function answer(chatId) {
     const messages = (await q(`select * from messages where chat_id = $1 order by id desc limit $2`, [chatId, config.historyMessages])).reverse().filter((m) => m.sender !== 'alert');
     if (messages.at(-1)?.sender !== 'customer') return;
 
-    // Voice notes and files: the AI can't use them.
+    const trace = startTrace(), model = config.aiModel, questionId = messages.at(-1).id;
     const unread = messages.slice(messages.findLastIndex((m) => m.sender !== 'customer') + 1);
-    if (unread.every((m) => !['text', 'image', 'button', 'interactive', 'location'].includes(m.kind))) {
+    await listen(shop, chat, unread, trace);
+
+    // Files, and voice messages we couldn't turn into text: the AI can't use them.
+    if (unread.every((m) => !(['text', 'image', 'button', 'interactive', 'location'].includes(m.kind) || (m.kind === 'audio' && m.body)))) {
       await say(shop, chat, 'bot', VOICE_NOTE);
       await handToHuman(chatId, unread.at(-1).kind === 'audio' ? 'Sent a voice message' : `Sent a file (${unread.at(-1).kind})`, true);
+      if (trace.steps.length) await saveTrace(shop, chat, trace, { questionId, outcome: 'handed', model });
       return;
     }
 
     const photos = new Map();
-    for (const m of unread.filter((x) => x.media_id).slice(-2)) {
+    for (const m of unread.filter((x) => x.kind === 'image' && x.media_id).slice(-2)) {
       const photo = await wa.downloadPhoto(shop, m.media_id).catch(() => null);
       if (photo) photos.set(m.id, photo);
     }
 
-    let reply, handed = false;
+    let reply, handed = false, outcome = 'answered';
     try {
       reply = await think(shop, chat, messages, photos, {
         sendPhotos: (input, products) => sendPhotos(shop, chat, input, products),
-        saveOrder: (input, products) => saveOrder(shop, chat, input, products),
+        saveOrder: (input, products) => {
+          onlyHeard(input.phone, messages);
+          return saveOrder(shop, chat, input, products);
+        },
         askOwner: async (input) => {
           handed = true;
           await handToHuman(chatId, String(input.reason || 'Needs a person').slice(0, 300));
           return 'Done. The shop has been told. Now tell the customer that someone will reply here.';
         },
-      });
+      }, trace, await earlierTotals(chatId));
+      if (handed) outcome = 'handed';
     } catch (e) {
       console.error('AI problem:', e.message);
+      trace.add('check', { problem: `Technical problem: ${e.message}` });
+      outcome = 'error';
       await handToHuman(chatId, 'The AI had a technical problem. Please reply yourself.');
       reply = FALLBACK;
     }
-    if (!reply && !handed) {
+    if (trace.blocked) {
+      outcome = 'blocked';
+      if (!handed) await handToHuman(chatId, `The bot wrote a price it can't be sure of (${trace.blocked.join('; ')}), so we stopped it. Please reply yourself.`.slice(0, 300));
+      reply = FALLBACK;
+    } else if (!reply && !handed) {
+      outcome = 'handed';
       await handToHuman(chatId, 'The bot could not answer this one.');
       reply = FALLBACK;
     }
     // Did the owner answer while the AI was thinking? Then the bot keeps quiet.
     const ownerWasFaster = await q1(`select 1 as yes from messages where chat_id = $1 and id > $2 and sender in ('owner','owner_phone') limit 1`, [chatId, messages.at(-1).id]);
-    if (reply && !ownerWasFaster) await say(shop, chat, 'bot', reply);
+    if (ownerWasFaster) outcome = 'quiet';
+    let replyId = null;
+    try {
+      if (reply && !ownerWasFaster) replyId = await say(shop, chat, 'bot', reply);
+    } finally {
+      await saveTrace(shop, chat, trace, { questionId, replyId, outcome, model });
+    }
   } finally {
     busy.delete(chatId);
     if (again.delete(chatId)) answerSoon(chatId);
   }
 }
 
-/** Sends a text and saves it. sender is 'bot' or 'owner'. */
+/** Turns new voice messages into text and saves the words, so the owner and the AI can both read them. */
+async function listen(shop, chat, unread, trace) {
+  if (!canHear()) return;
+  for (const m of unread.filter((x) => x.kind === 'audio' && !x.body && x.media_id).slice(-5)) {
+    try {
+      const audio = await wa.downloadVoice(shop, m.media_id);
+      if (!audio) throw new Error('The recording is too long or can\'t be opened');
+      const { text, seconds } = await writeDown(audio);
+      trace.usd += await recordVoice(shop, chat, config.voiceModel, seconds);
+      if (!text) throw new Error('No words in this recording');
+      m.body = text;
+      await q(`update messages set body = $2 where id = $1`, [m.id, text]);
+      trace.add('voice', { result: text });
+    } catch (e) {
+      console.error('Voice message:', e.message);
+      trace.add('voice', { result: e.message, failed: true });
+    }
+  }
+}
+
+/** A phone number that was only ever spoken may be misheard. The bot has to write it down for the customer to check first. */
+function onlyHeard(phone, messages) {
+  const digits = String(phone || '').replace(/\D/g, '').slice(-9);
+  if (digits.length < 9 || !messages.some((m) => m.sender === 'customer' && m.kind === 'audio' && m.body)) return;
+  const inWriting = messages.some((m) => (m.sender !== 'customer' || m.kind !== 'audio') && m.body.replace(/\D/g, '').includes(digits));
+  if (!inWriting) throw new Error('This phone number came from a voice message and may be misheard. Write the items, name, phone number and address back to the customer, ask if everything is right, and save the order after they say yes.');
+}
+
+/** Sends a text and saves it. sender is 'bot' or 'owner'. Returns the id of the saved message. */
 export async function say(shop, chat, sender, body) {
   let waId = null, status = null, problem = null;
   if (chat.channel === 'whatsapp') {
@@ -205,15 +256,16 @@ export async function say(shop, chat, sender, body) {
       console.error(e.message);
     }
   }
-  await q(`insert into messages (shop_id, chat_id, sender, body, wa_id, status) values ($1,$2,$3,$4,$5,$6)`, [shop.id, chat.id, sender, body, waId, status]);
+  const saved = await q1(`insert into messages (shop_id, chat_id, sender, body, wa_id, status) values ($1,$2,$3,$4,$5,$6) returning id`, [shop.id, chat.id, sender, body, waId, status]);
   await q(`update chats set last_message_at = now() where id = $1`, [chat.id]);
   if (problem) {
     if (sender === 'bot') await handToHuman(chat.id, 'A reply could not be sent. Check the WhatsApp connection.');
     throw new Error(problem);
   }
+  return saved.id;
 }
 
-// ---------------------------------------------------------------- the three tools
+// ---------------------------------------------------------------- the tools that change something
 
 async function sendPhotos(shop, chat, input, products) {
   const ids = [...new Set(Array.isArray(input.product_ids) ? input.product_ids : [])].slice(0, 3);
@@ -303,6 +355,7 @@ export async function answerWaitingChats() {
 /** Privacy: wipe what was said and who said it, but keep the empty rows so old bills still add up. */
 export async function forgetChat(chatId) {
   await q(`update messages set body = '', media_id = null, photo_key = null where chat_id = $1`, [chatId]);
+  await q(`delete from traces where chat_id = $1`, [chatId]); // the diary repeats names and addresses
   await q(`update chats set customer_id = 'deleted-' || id, phone = null, customer_name = null, attention_reason = null, needs_attention = false, hidden = true where id = $1`, [chatId]);
 }
 export async function forgetOldChats() {

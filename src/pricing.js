@@ -14,6 +14,7 @@ export const DEFAULT_RATES = {
   ai_output: 0.50,
   ai_cache_read: 0.01,
   ai_cache_write: 0.125,
+  voice_hour: 0.20,      // dollars per hour of voice messages, ElevenLabs Scribe (checked 28 Dec 2026)
   wa_free: 1000,         // free service messages per WhatsApp number per month
   wa_message: 0.0020,    // dollars per message after that, Sri Lanka
   server: 5,             // dollars per month for the whole server, shared by all shops

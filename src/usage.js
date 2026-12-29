@@ -19,6 +19,17 @@ export async function recordAi(shop, chat, model, usage) {
     [shop.id, chat.id, chat.channel, model, usage.input_tokens || 0, usage.output_tokens || 0,
       usage.cache_read_input_tokens || 0, usage.cache_creation_input_tokens || 0, cost],
   );
+  return cost;
+}
+
+/** Voice messages are paid per second, not per token, but they go on the same meter. */
+export async function recordVoice(shop, chat, model, seconds) {
+  const cost = (seconds / 3600) * (await getRates()).voice_hour;
+  await q(
+    `insert into ai_usage (shop_id, chat_id, channel, model, input_tokens, output_tokens, cache_read, cache_write, cost_usd) values ($1,$2,$3,$4,0,0,0,0,$5)`,
+    [shop.id, chat.id, chat.channel, model, cost],
+  );
+  return cost;
 }
 
 /** Messages we sent through WhatsApp's API this month. This is what Meta counts, so it's what we count. */

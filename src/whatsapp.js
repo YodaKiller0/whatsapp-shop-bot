@@ -48,17 +48,26 @@ export const sendOwnerAlert = (shop, reason, customer) =>
     },
   });
 
-/** Downloads a photo the customer sent, so the AI can look at it. */
-export async function downloadPhoto(shop, mediaId) {
+/** Downloads something the customer sent. Returns null if it's the wrong kind of file or too big. */
+async function download(shop, mediaId, allowed, maxBytes) {
   const info = await callGraph(shop, encodeURIComponent(mediaId));
-  if (!/^image\/(jpeg|png|webp)$/.test(info.mime_type || '')) return null;
+  if (!allowed.test(info.mime_type || '') || Number(info.file_size) > maxBytes) return null;
   const res = await fetch(info.url, {
     headers: { Authorization: `Bearer ${decrypt(shop.wa_token_enc)}` }, signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) return null;
   const data = Buffer.from(await res.arrayBuffer());
-  return data.length <= 4_000_000 ? { mime: info.mime_type, base64: data.toString('base64') } : null;
+  return data.length <= maxBytes ? { mime: info.mime_type, data } : null;
 }
+
+/** A photo, so the AI can look at it. */
+export async function downloadPhoto(shop, mediaId) {
+  const photo = await download(shop, mediaId, /^image\/(jpeg|png|webp)$/, 4_000_000);
+  return photo && { mime: photo.mime, base64: photo.data.toString('base64') };
+}
+
+/** A voice message. 3 MB is far longer than a normal question, and a limit stops someone from sending an hour of radio. */
+export const downloadVoice = (shop, mediaId) => download(shop, mediaId, /^audio\//, 3_000_000);
 
 /** Turns Meta's big nested webhook into a simple list of things that happened. */
 export function readWebhook(payload) {
@@ -77,7 +86,7 @@ export function readWebhook(payload) {
           events.push({
             type: 'message', numberId, customerId, phone, waId: m.id, kind: m.type,
             name: contact.profile?.name || contact.profile?.username || '',
-            text: textOf(m), mediaId: m.image?.id || null, sentAt: Number(m.timestamp) * 1000 || Date.now(),
+            text: textOf(m), mediaId: m.image?.id || m.audio?.id || null, sentAt: Number(m.timestamp) * 1000 || Date.now(),
           });
         });
         for (const s of v.statuses || []) {

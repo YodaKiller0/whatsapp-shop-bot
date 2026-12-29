@@ -34,6 +34,10 @@ export const config = {
   graphUrl: env.GRAPH_URL || 'https://graph.facebook.com/v26.0',
   alertTemplate: env.OWNER_ALERT_TEMPLATE || '',
   alertLang: env.OWNER_ALERT_LANG || 'en',
+  // Voice messages (optional). Without a key the bot politely asks people to type.
+  voiceKey: env.ELEVENLABS_API_KEY || '',
+  voiceModel: env.VOICE_MODEL || 'scribe_v2',
+  voiceUrl: env.VOICE_URL || 'https://api.elevenlabs.io',
 
   timezone: 'Asia/Colombo',
   // Customers often send "hi" / "price?" / "the black one" as 3 messages.

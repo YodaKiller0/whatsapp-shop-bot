@@ -82,7 +82,7 @@ create table if not exists messages (
   sender     text not null check (sender in ('customer','bot','owner','owner_phone','alert')),
   kind       text not null default 'text',
   body       text not null default '',
-  media_id   text,                               -- WhatsApp's id for a photo the customer sent
+  media_id   text,                               -- WhatsApp's id for a photo or voice message
   photo_key  text,                               -- a product photo we sent
   wa_id      text unique,                        -- WhatsApp's id; stops double replies
   status     text,                               -- sent / delivered / read / failed
@@ -124,6 +124,24 @@ create table if not exists ai_usage (
 );
 create index if not exists ai_usage_month on ai_usage(shop_id, created_at);
 
+-- The bot's diary: one row per answer, with every step the AI took. See src/trace.js.
+create table if not exists traces (
+  id          serial primary key,
+  shop_id     integer not null references shops(id) on delete cascade,
+  chat_id     integer not null references chats(id) on delete cascade,
+  question_id integer,                           -- the customer's last message
+  reply_id    integer,                           -- the bot's answer
+  outcome     text not null,                     -- answered / handed / blocked / error / quiet
+  model       text not null,
+  steps       jsonb not null,                    -- [{kind, name, input, result, ...}]
+  tokens_in   integer not null,
+  tokens_out  integer not null,
+  cost_usd    double precision not null,
+  ms          integer not null,                  -- how long the customer waited for it
+  created_at  timestamptz not null default now()
+);
+create index if not exists traces_chat on traces(chat_id, id);
+
 create table if not exists settings (
   key   text primary key,
   value jsonb not null
@@ -145,3 +163,4 @@ alter table messages       enable row level security;
 alter table orders         enable row level security;
 alter table ai_usage       enable row level security;
 alter table settings       enable row level security;
+alter table traces         enable row level security;

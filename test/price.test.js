@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_RATES as R, monthlyPrice, aiCostUsd } from '../src/pricing.js';
 import { readProductList } from '../src/product-list.js';
-import { searchProducts, toConversation, instructions } from '../src/ai.js';
+import { toConversation, instructions } from '../src/ai.js';
+import { searchProducts } from '../src/search.js';
 
 test('price formula, checked by hand', () => {
   // 3,000 messages, $1.80 of AI, 1.5 hours, 3 shops on the server

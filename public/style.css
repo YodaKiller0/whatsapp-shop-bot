@@ -170,6 +170,11 @@ dialog[open] { animation: pop .18s ease-out; } dialog.drawer[open] { animation: 
 .msg.first { margin-top: 12px; border-top-left-radius: 5px; }
 .msg.mine { align-self: flex-end; background: var(--out); } .msg.mine.first { border-top-left-radius: 16px; border-top-right-radius: 5px; }
 .msg.photo { width: 280px; }
+.msg .heard { display: flex; align-items: center; gap: 5px; margin-bottom: 2px; color: var(--soft); font-size: .8rem; } .msg .heard .icon { width: 14px; height: 14px; }
+/* What the AI did */
+.trace { padding-bottom: 20px; border-bottom: 1px solid var(--line); } .trace:last-child { border: 0; } .trace p { overflow-wrap: anywhere; }
+.trace ol { list-style: none; margin: 0; padding: 0 0 0 16px; border-left: 2px solid var(--line); display: grid; gap: 14px; }
+.trace li p { margin-top: 3px; } .trace li.bad b { color: var(--rose-ink); }
 .msg img { display: block; width: calc(100% + 12px); margin: -2px -6px 6px; aspect-ratio: 1; object-fit: cover; border-radius: 12px; }
 .meta { float: right; display: inline-flex; align-items: center; gap: 4px; margin: 7px 0 -3px 12px; font-size: .74rem; color: var(--soft); white-space: nowrap; }
 .mine .meta { color: var(--out-soft); } .meta .icon { width: 15px; height: 15px; } .meta .icon svg { stroke-width: 2.4; } .meta .read { color: var(--read); } .meta .failed { color: var(--rose-ink); font-weight: 650; }

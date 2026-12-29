@@ -102,7 +102,7 @@ function chatItem(c) {
       h('div', { class: 'row' }, h('b', { class: 'grow cut' }, who(c)), h('span', { class: 'time' }, listTime(c.last_message_at))),
       h('div', { class: 'last' },
         c.needs_attention ? null : c.last_sender === 'bot' ? icon('bot') : c.last_sender === 'customer' ? null : icon('check-check'),
-        c.last_kind === 'image' && !c.needs_attention ? icon('image') : null,
+        c.last_kind === 'image' && !c.needs_attention ? icon('image') : c.last_kind === 'audio' && !c.needs_attention ? icon('mic') : null,
         h('span', { class: 'grow cut' }, c.needs_attention ? c.attention_reason || 'Needs you' : plain(c.last || '') || kindName(c.last_kind)),
         c.needs_attention || fresh ? h('span', { class: 'dot' }) : null)));
 }
@@ -125,7 +125,8 @@ function bubble(m, before) {
   const mine = m.sender !== 'customer', first = !before || before.sender !== m.sender || !sameDay(before.created_at, m.created_at);
   const text = m.body || `${kindName(m.kind)}. Open WhatsApp to see it.`;
   return h('div', { class: `msg ${mine ? 'mine' : ''} ${first ? 'first' : ''} ${m.photo_key ? 'photo' : ''}` },
-    m.photo_key ? h('img', { src: `/photo/${m.photo_key}`, alt: '' }) : null, h('span', {}, rich(text)),
+    m.photo_key ? h('img', { src: `/photo/${m.photo_key}`, alt: '' }) : null,
+    m.kind === 'audio' && m.body ? h('span', { class: 'heard' }, icon('mic'), 'Voice message, typed out by a computer') : null, h('span', {}, rich(text)),
     h('span', { class: 'meta' }, mine ? h('span', {}, { bot: 'Bot', owner: 'You', owner_phone: 'You, from your phone' }[m.sender]) : null, h('span', {}, clock(m.created_at)),
       m.status === 'failed' ? h('span', { class: 'failed' }, 'Not sent') : TICK[m.status] && mine ? icon(...TICK[m.status]) : null));
 }
@@ -154,7 +155,7 @@ async function loadChat() {
       round('Back', 'arrow-left', closeChat, 'back'), avatar(who(c), 's'),
       h('div', { class: 'grow' }, h('h2', { class: 'cut' }, who(c)), h('p', { class: 'cut' }, status)),
       btn(c.paused ? 'Give to bot' : 'Take over', null, setBot(c.paused), 'tonal slim'),
-      menu(c.phone && ['phone', `Call +${c.phone}`, `tel:+${c.phone}`], ['trash-2', 'Delete chat', async () => {
+      menu(c.phone && ['phone', `Call +${c.phone}`, `tel:+${c.phone}`], me.is_admin && ['route', 'What the AI did', () => traceBox(c)], ['trash-2', 'Delete chat', async () => {
         if (!(await confirmBox('Delete this chat?', 'The messages, name and number are wiped for good. Orders stay.', 'Delete chat'))) return;
         await api(url(`/chats/${c.id}`), { method: 'DELETE' });
         await show('chats');
@@ -165,6 +166,28 @@ async function loadChat() {
       : h('div', { class: 'note amber locked' }, icon('clock'), h('span', {}, 'They last wrote more than 24 hours ago, so WhatsApp blocks replies.', c.phone ? [' ', h('a', { href: `tel:+${c.phone}` }, 'Call them')] : null)));
   talk.scrollTop = atEnd ? talk.scrollHeight : oldTop;
   if (typing) box.focus();
+}
+
+// ------------------------------------------------------------- what the AI did (only for the admin)
+const OUTCOME = { answered: ['Answered', 'green'], handed: ['Passed to a person', 'amber'], blocked: ['Stopped by the price check', 'rose'], error: ['Technical problem', 'rose'], quiet: ['You were faster', ''] };
+const TOOL = { search_products: 'Searched the products', send_photos: 'Sent photos', save_order: 'Saved an order', work_out_total: 'Worked out a total', ask_owner: 'Asked for a person' };
+async function traceBox(c) {
+  const list = await api(url(`/chats/${c.id}/traces`));
+  const step = (s) => {
+    const title = s.kind === 'voice' ? (s.failed ? 'Couldn\'t understand the voice message' : 'Typed out a voice message') : s.kind === 'check' ? 'Our check found a problem' : `${TOOL[s.name] || s.name}${s.failed ? ', but it was refused' : ''}`;
+    return h('li', { class: s.failed || s.kind === 'check' ? 'bad' : '' }, h('b', {}, title), h('span', { class: 'small soft num' }, ` after ${(Number(s.at_ms) / 1000).toFixed(1)} s`),
+      s.input ? h('p', { class: 'small' }, h('span', { class: 'soft' }, 'Asked: '), s.input) : null,
+      s.result || s.problem ? h('p', { class: 'small' }, h('span', { class: 'soft' }, s.kind === 'check' ? 'Problem: ' : 'Got back: '), s.result || s.problem) : null,
+      s.stopped ? h('p', { class: 'small' }, h('span', { class: 'soft' }, 'The customer never saw: '), s.stopped) : null);
+  };
+  const d = dialog('drawer', h('div', { class: 'drawerhead', style: 'padding-bottom:16px' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h2', {}, 'What the AI did'), h('p', { class: 'small soft' }, `${who(c)}. Newest first. Shop owners can't see this.`)), round('Close', 'x', () => d.close()))),
+    h('div', { class: 'drawerbody' }, list.length ? list.map((t) => h('article', { class: 'trace stack' },
+      h('div', { class: 'row' }, h('span', { class: 'grow small soft' }, when(t.created_at)), h('span', { class: `pill ${OUTCOME[t.outcome]?.[1] || ''}` }, OUTCOME[t.outcome]?.[0] || t.outcome)),
+      h('p', {}, h('span', { class: 'soft' }, 'Customer: '), t.question || kindName(t.question_kind)),
+      t.steps.length ? h('ol', {}, t.steps.map(step)) : h('p', { class: 'small soft' }, 'Answered straight from the instructions and the product list. No tools used.'),
+      t.reply ? h('p', {}, h('span', { class: 'soft' }, 'Bot: '), rich(t.reply)) : null,
+      h('p', { class: 'small soft num' }, `${(t.ms / 1000).toFixed(1)} seconds, ${num(t.tokens_in)} tokens in, ${num(t.tokens_out)} out, ${t.model}`)))
+      : empty('route', 'Nothing yet', 'Every answer from now on shows up here with the steps behind it.')));
 }
 
 // ------------------------------------------------------------- orders

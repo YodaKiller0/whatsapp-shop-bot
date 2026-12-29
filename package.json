@@ -8,7 +8,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test --test-concurrency=1 test/price.test.js test/bot.test.js"
+    "evals": "node evals/run.js",
+    "voice": "node evals/voice.js",
+    "test": "node --test --test-concurrency=1 test/price.test.js test/checks.test.js test/bot.test.js"
   },
   "engines": { "node": ">=20" },
   "dependencies": {

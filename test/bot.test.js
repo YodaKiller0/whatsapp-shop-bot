@@ -1,6 +1,6 @@
 import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { sent, aiCalls, ai, setup, db, home, text, tool, wait, until, call, loginAs, newShop, hook, customer, stop } from './helpers.js';
+import { sent, aiCalls, ai, setup, voice, config, db, home, text, tool, wait, until, call, loginAs, newShop, hook, customer, stop } from './helpers.js';
 
 let admin, A, B;
 const add = async (shop, p) => (await (await call('/api/shop/products', { method: 'POST', cookie: shop.cookie, body: p })).json()).id;
@@ -14,7 +14,7 @@ before(async () => {
   A.gone = await add(A, { name: 'Old Phone', price: 9000, in_stock: false });
   B.cake = await add(B, { name: 'Cake', price: 3000 });
 });
-beforeEach(() => { sent.length = 0; aiCalls.length = 0; sent.fail = false; ai.answer = () => text('Hello!'); });
+beforeEach(() => { config.voiceKey = ''; Object.assign(voice, { text: '', calls: 0, fail: false }); sent.length = 0; aiCalls.length = 0; sent.fail = false; ai.answer = () => text('Hello!'); });
 after(stop);
 
 test('Meta can verify the webhook, strangers cannot', async () => {
@@ -310,4 +310,121 @@ test('if WhatsApp refuses a message, the owner sees it', async () => {
   await customer(A.numberId, '94770000014', 'hi');
   const c = await until(() => db.q1(`select * from chats where phone = '94770000014' and needs_attention`));
   assert.match(c.attention_reason, /could not be sent/);
+});
+
+// ---------------------------------------------------------------- the price check
+const chatBy = (phone) => db.q1(`select * from chats where phone = $1`, [phone]);
+const tracesOf = async (shop, phone, cookie = admin) => (await call(`/api/shop/chats/${(await chatBy(phone)).id}/traces?shop=${shop.id}`, { cookie })).json();
+
+test('a made-up price never reaches the customer: the AI gets one more try', async () => {
+  ai.answer = (req, n) => text(n === 1 ? 'Phone X is only Rs 45,000 today!' : 'Phone X is Rs 50,000.');
+  await customer(A.numberId, '94770000030', 'price of phone x?');
+  await until(() => texts().length);
+  assert.deepEqual(texts(), ['Phone X is Rs 50,000.']);
+  assert.match(aiCalls[1].messages.at(-1).content, /stopped your last message.*Rs 45,000/s);
+  const [t] = await tracesOf(A, '94770000030');
+  assert.equal(t.outcome, 'answered');
+  assert.equal(t.steps[0].kind, 'check');
+  assert.match(t.steps[0].stopped, /only Rs 45,000 today/);
+});
+
+test('wrong twice: the customer gets a safe message and the owner is called', async () => {
+  ai.answer = () => text('Special price for you, Rs 45,000');
+  await customer(A.numberId, '94770000031', 'price?');
+  await until(() => texts().length);
+  assert.equal(aiCalls.length, 2);
+  assert.match(texts()[0], /Someone from the shop/);
+  const c = await chatBy('94770000031');
+  assert.equal(c.mode, 'human');
+  assert.match(c.attention_reason, /Rs 45,000/);
+  assert.equal((await tracesOf(A, '94770000031'))[0].outcome, 'blocked');
+});
+
+test('the bot may repeat a customer\'s budget, after a second look', async () => {
+  ai.answer = () => text('Nothing under Rs 20,000, sorry. Phone X is Rs 50,000.');
+  await customer(A.numberId, '94770000032', 'any phone under 20000?');
+  await until(() => texts().length);
+  assert.equal(aiCalls.length, 2);
+  assert.match(aiCalls[1].messages.at(-1).content, /never agree to it as a price/);
+  assert.match(texts()[0], /Nothing under/);
+});
+
+test('totals: our code does the maths, only with a real delivery price, and the bot may repeat it later', async () => {
+  await call('/api/shop/info', { method: 'POST', cookie: A.cookie, body: { delivery: 'Colombo Rs 350, other areas Rs 450' } });
+  ai.answer = (req, n) => [tool('work_out_total', { items: [{ product_id: A.phone, quantity: 2 }], delivery_fee: 99 }), tool('work_out_total', { items: [{ product_id: A.phone, quantity: 2 }], delivery_fee: 350 }), text('That is Rs 100,350 with delivery.')][n - 1];
+  await customer(A.numberId, '94770000033', '2 phones to Colombo?');
+  await until(() => texts().length);
+  assert.match(aiCalls[1].messages.at(-1).content[0].content, /not a delivery price/);
+  assert.match(aiCalls[2].messages.at(-1).content[0].content, /Total with delivery: Rs 100,350/);
+  assert.deepEqual(texts(), ['That is Rs 100,350 with delivery.']);
+  aiCalls.length = 0;
+  ai.answer = () => text('Yes, Rs 100,350 in total.');
+  await customer(A.numberId, '94770000033', 'so how much in total?');
+  await until(() => texts().length === 2);
+  assert.equal(aiCalls.length, 1); // no second look needed: the diary knows this total
+});
+
+// ---------------------------------------------------------------- voice messages
+const speak = (phone, id = 'voice-1') => customer(A.numberId, phone, '', { message: { type: 'audio', text: undefined, audio: { id, mime_type: 'audio/ogg; codecs=opus', voice: true } } });
+
+test('with a voice key, the bot understands voice messages, and the owner can read them', async () => {
+  config.voiceKey = 'voice-key'; voice.text = 'Phone X එක කීයද?';
+  ai.answer = () => text('Rs 50,000');
+  await speak('94770000034');
+  await until(() => texts().length);
+  assert.equal(voice.key, 'voice-key');
+  assert.match(voice.form, /scribe_v2/);
+  assert.match(voice.form, /pretend recording/);
+  assert.match(aiCalls[0].messages[0].content[0].text, /typed out by a computer\] Phone X එක කීයද/);
+  const chat = await (await call(`/api/shop/chats/${(await chatBy('94770000034')).id}`, { cookie: A.cookie })).json();
+  assert.equal(chat.messages[0].body, 'Phone X එක කීයද?');
+  const cost = await db.q1(`select cost_usd from ai_usage where model = 'scribe_v2' order by id desc limit 1`);
+  assert.ok(Math.abs(cost.cost_usd - (18 / 3600) * 0.2) < 1e-9);
+  await customer(A.numberId, '94770000034', 'ok');
+  await until(() => texts().length === 2);
+  assert.equal(voice.calls, 1); // typed out once, not again for every new message
+});
+
+test('if a voice message can\'t be typed out, the customer is asked to type', async () => {
+  config.voiceKey = 'voice-key';
+  for (const [phone, id, change] of [['94770000035', 'voice-1', { fail: true }], ['94770000036', 'voice-long', { fail: false }], ['94770000037', 'voice-1', { text: '' }]]) {
+    Object.assign(voice, change); sent.length = 0;
+    await speak(phone, id);
+    await until(() => texts().length);
+    assert.match(texts()[0], /can't listen/);
+    assert.equal((await chatBy(phone)).needs_attention, true);
+  }
+  assert.equal(aiCalls.length, 0);
+});
+
+test('an order from a voice message: the phone number has to be read back before it is saved', async () => {
+  config.voiceKey = 'voice-key'; voice.text = 'I want one Phone X, Nimal, 077 111 2229, Galle';
+  const order = tool('save_order', { items: [{ product_id: A.phone, quantity: 1 }], customer_name: 'Nimal', phone: '0771112229', address: 'Galle' });
+  ai.answer = (req, n) => (n === 1 ? order : text('1 Phone X, Nimal, 077 111 2229, Galle. Is that right?'));
+  await speak('94770000038');
+  await until(() => texts().length);
+  assert.match(aiCalls[1].messages.at(-1).content[0].content, /misheard/);
+  assert.equal((await db.q(`select 1 from orders where phone = '0771112229'`)).length, 0);
+  aiCalls.length = 0;
+  ai.answer = (req, n) => (n === 1 ? order : text('Thank you, the shop will confirm it.'));
+  await customer(A.numberId, '94770000038', 'yes');
+  await until(() => texts().length === 2);
+  assert.equal((await db.q(`select 1 from orders where phone = '0771112229'`)).length, 1);
+});
+
+// ---------------------------------------------------------------- the diary
+test('what the AI did is saved for you, hidden from shop owners, and deleted with the chat', async () => {
+  ai.answer = (req, n) => (n === 1 ? tool('ask_owner', { reason: 'Wants a bulk price' }) : text('Someone will reply here.'));
+  await customer(A.numberId, '94770000039', '100 phones, best price?');
+  await until(async () => (await chatBy('94770000039')) && (await tracesOf(A, '94770000039')).length);
+  const [t] = await tracesOf(A, '94770000039');
+  assert.deepEqual([t.outcome, t.question, t.reply], ['handed', '100 phones, best price?', 'Someone will reply here.']);
+  assert.equal(t.steps[0].name, 'ask_owner');
+  assert.match(t.steps[0].input, /bulk price/);
+  assert.deepEqual([t.tokens_in, t.tokens_out], [6000, 200]); // two calls to the AI
+  const { id } = await chatBy('94770000039');
+  assert.equal((await call(`/api/shop/chats/${id}/traces`, { cookie: A.cookie })).status, 404);
+  assert.equal((await call(`/api/shop/chats/${id}/traces?shop=${B.id}`, { cookie: admin })).status, 404);
+  await call(`/api/shop/chats/${id}`, { method: 'DELETE', cookie: A.cookie });
+  assert.equal((await db.q(`select 1 from traces where chat_id = $1`, [id])).length, 0);
 });

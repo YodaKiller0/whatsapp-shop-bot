@@ -134,6 +134,21 @@ Your shop assistant needs you. Customer: {{1}}. Reason: {{2}}. Please open your 
 
 When Meta approves it, set `OWNER_ALERT_TEMPLATE=owner_alert` in Railway, and the owner's phone number in `/admin`.
 
+## Step 7: Voice messages (optional)
+
+Without this, the bot asks people who send a voice message to type instead. Claude can't listen to sound, so another company, ElevenLabs, turns the recording into text first.
+
+1. Make an account at [elevenlabs.io](https://elevenlabs.io) and an API key that may only use **Speech to Text**. The price was $0.20 per hour of recordings in December 2026.
+2. Put it in `.env` as `ELEVENLABS_API_KEY=` and try some real recordings:
+
+   ```
+   npm run voice -- recording.ogg
+   ```
+
+3. Happy with it? Add the same variable in Railway.
+
+**Test it before you promise it to a shop.** In a small independent test ([sinhala-voice-bench](https://github.com/chamidu044/sinhala-voice-bench), December 2026) this service got between 1 in 9 and 1 in 6 words wrong in Sinhala, and at least 1 in 3 when Sinhala and English were mixed. The other companies in that test did worse on mixed speech. That's why the bot is told to check odd words, and why it can't save an order with a phone number it only *heard*: it has to write the details back first.
+
 ## Every month
 
 1. In `/admin`, pick the month → click the shop → **Bill to send** → **Copy** → send it.
@@ -166,6 +181,10 @@ Follow one message through these files:
 | `src/routes/webhook.js` | Meta knocks here. Checks the signature, finds the shop |
 | `src/bot.js` | Saves the message, waits 3.5 seconds for more, decides if the bot may answer |
 | `src/ai.js` | Instructions and tools for the AI. **Change how the bot talks here** |
+| `src/price-check.js` | Stops prices that aren't real |
+| `src/search.js` | Finds products in a long list, also with typing mistakes |
+| `src/voice.js` | Turns voice messages into text |
+| `src/trace.js` | The diary: what the AI did for each answer |
 | `src/whatsapp.js` | Sends texts and photos |
 | `src/usage.js`, `src/pricing.js` | The meter and the prices |
 | `src/routes/shop.js`, `admin.js` | What the pages can do |
@@ -174,11 +193,29 @@ Follow one message through these files:
 
 Ideas worth understanding, because clients will ask:
 
+- **Price check.** Every amount in a reply must come from the product list, the shop's information, a person at the shop, or a total our own code worked out. Otherwise the customer never sees it: the AI gets one more try, and then the owner is called. It can't catch everything, such as a real price put next to the wrong product in the middle of a sentence.
 - **Tool use.** The AI can't touch the database. It can only *ask* for `save_order`, and our code checks the product, the stock and the price. That's why nobody can talk it into selling a phone for Rs 1.
 - **Webhook signature.** Anyone can find your address, so every message must carry a signature only Meta can make.
 - **Multi-tenant.** Every query says `shop_id = ...`, so shops never see each other's data. If you write a new query, never forget it.
 
-Run the tests after every change: `npm test`. They use a pretend WhatsApp and a pretend AI, so they're free.
+## How to know if the bot is any good
+
+There are two kinds of tests, and you need both:
+
+| | `npm test` | `npm run evals` |
+|---|---|---|
+| Question it answers | Does the **code** work? | Are the **answers** good? |
+| AI | A pretend one | The real one |
+| Costs | Nothing | A few cents |
+| Run it | After every change | After changing the instructions, the tools or the AI model, and before you `git push` |
+
+The evals ask 30 customer questions from `evals/questions.js` in a made-up clothing shop. Code checks the facts (the right price, the right tool, the right letters). Then a stronger AI marks the answer against a sentence that says what a good answer does. At the end you see the score, what you fixed and **what you broke**, and a page with every answer: `evals/results/latest.html`.
+
+- `npm run evals -- 5 12` asks only questions 5 and 12. `npm run evals -- --times 3` asks everything three times, because an AI doesn't always answer the same.
+- The marker makes mistakes too. Read the failed answers yourself before you change anything.
+- A real customer got a bad answer? Add their question to `evals/questions.js`, watch it fail, then fix the bot.
+
+**Why did it say that?** Open the chat from your admin panel (**Open dashboard**), then the three dots → **What the AI did**. It shows every search, total and refused step behind each answer. Shop owners don't have this button.
 
 ## Rules to follow
 
@@ -189,7 +226,7 @@ Run the tests after every change: `npm test`. They use a pretend WhatsApp and a 
 
 ## What it can't do (tell clients before they ask)
 
-- Listen to voice messages. It asks the customer to type and tells the owner.
+- Listen to voice messages, unless you did step 7. It asks the customer to type and tells the owner.
 - Take payments. It tells customers how to pay, and the owner checks the money.
 - Send promotions to many people. That needs approved templates and costs far more per message.
 - Write first, or reply later than 24 hours after the customer's last message. That's WhatsApp's rule.
@@ -202,4 +239,6 @@ Run the tests after every change: `npm test`. They use a pretend WhatsApp and a 
 | Log says 401 on `/webhook` | Wrong App secret for that shop |
 | Chat shows, reply says NOT SENT | Press **Test the saved keys**. Usually an expired token or no payment card |
 | "The AI had a technical problem" | No credit left at Claude, or a wrong `ANTHROPIC_API_KEY` |
+| Voice messages still get "I can't listen" | The log says why: a wrong `ELEVENLABS_API_KEY`, no credit there, or a recording over 3 MB |
+| "The bot wrote a price it can't be sure of" | Look at **What the AI did**. Often a price is missing in **Products** or **Shop** |
 | All keys stopped working at once | `APP_SECRET` was changed. Put the old one back, or type the keys in again |

@@ -159,6 +159,7 @@ const RATES = [
   ['Your side', [['hourly_rate', 'One hour of your time (Rs)', ''], ['margin', 'Profit margin', '0.30 means 30% of the price'], ['buffer', 'Safety buffer', '0.15 adds 15% to running costs'], ['min_price', 'Lowest monthly price (Rs)', ''], ['round_to', 'Round up to (Rs)', '']]],
   ['Costs', [['usd_lkr', 'Rupees for 1 dollar', 'Check it every month'], ['server', 'Server per month ($)', 'For the whole server'], ['server_shops', 'Shops you plan for', 'Splits the server cost in your prices'], ['wa_free', 'Free WhatsApp messages', 'Per shop, per month'], ['wa_message', 'WhatsApp message after that ($)', '']]],
   ['AI, $ per 1 million tokens', [['ai_input', 'Input', ''], ['ai_output', 'Output', ''], ['ai_cache_read', 'Cached input', ''], ['ai_cache_write', 'Saving to the cache', '']]],
+  ['Voice messages', [['voice_hour', 'One hour of recordings ($)', 'Only used if you add a voice key']]],
 ];
 function ratesBox() {
   const d = dialog('drawer', h('form', { onsubmit: act(async (e) => { await post('/api/admin/rates', formData(e.target)); d.close(); await load(); toast('Saved'); }) },
